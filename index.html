@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="en" class="light">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Tracker - Spaced Repetition</title>
+    
+    <!-- PWA Requirements -->
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#1ea1f2">
+    <link rel="apple-touch-icon" href="icon.svg">
+    
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'sans-serif'] },
+                    colors: {
+                        brand: '#1ea1f2',
+                        darkBg: '#121212',
+                        darkCard: '#1e1e1e'
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body { -webkit-tap-highlight-color: transparent; }
+        .hide-scrollbar::-webkit-scrollbar { display: none; }
+        .hide-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+        
+        .modal-enter { animation: slideUp 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        @keyframes slideUp {
+            from { transform: translateY(100%); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+        
+        .check-anim { stroke-dasharray: 100; stroke-dashoffset: 100; animation: draw 0.6s ease-out forwards; }
+        @keyframes draw { to { stroke-dashoffset: 0; } }
+    </style>
+</head>
+<body class="bg-gray-50 dark:bg-darkBg text-gray-900 dark:text-gray-100 font-sans antialiased h-screen flex justify-center overflow-hidden">
+
+    <!-- App Container (Responsive for all screen types) -->
+    <div id="app" class="w-full max-w-md h-full bg-white dark:bg-darkBg relative flex flex-col shadow-2xl overflow-hidden">
+        <!-- Dynamic Content Injected Here -->
+    </div>
+
+    <!-- Application & Firebase Logic -->
+    <script type="module">
+        // --- FIREBASE SETUP ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
+        import { 
+            getAuth, 
+            signInWithEmailAndPassword, 
+            createUserWithEmailAndPassword, 
+            GoogleAuthProvider, 
+            signInWithPopup, 
+            signOut, 
+            onAuthStateChanged 
+        } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
+        import { 
+            getFirestore, 
+            doc, 
+            setDoc, 
+            onSnapshot 
+        } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
+
+        // New Firebase Configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyAN2GS47sCIiZ4xeHIm4bKhgx_rRaZA8sk",
+            authDomain: "trackerapp-f2f90.firebaseapp.com",
+            projectId: "trackerapp-f2f90",
+            storageBucket: "trackerapp-f2f90.firebasestorage.app",
+            messagingSenderId: "873019978501",
+            appId: "1:873019978501:web:257bd51c9c93aebb737d6c"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const auth = getAuth(app);
+        const db = getFirestore(app);
+
+        // --- STATE & STORAGE ---
+        const STORAGE_KEY = 'tracker_data_v1';
+        const LEGACY_KEY = 'synapse_data_v1'; 
+        
+        window.state = {
+            view: 'loading', // loading, welcome, auth, home, form, calendar, settings
+            theme: 'light',
+            revisions: [],
+            categories: [],
+            selectedCategory: 'all',
+            searchQuery: '',
+            
+            // Form state
+            editingId: null,
+            formTopic: '',
+            formIntervals: [1, 3, 7, 15, 30],
+            formCategory: null,
+            formNotes: '',
+            formIcon: 'book',
+            formColor: 'bg-red-200 text-red-600 dark:bg-red-900/40 dark:text-red-400',
+            
+            // UI state
+            isCategoryModalOpen: false,
+            isIntervalModalOpen: false,
+            currentMonth: new Date().getMonth(),
+            currentYear: new Date().getFullYear(),
+            selectedDate: null,
+
+            // Auth state
+            user: null,
+            authMode: 'signup', // 'signup' or 'signin'
+            authError: ''
+        };
+
+        let unsubscribeSnapshot = null;
+
+        const icons = ['book', 'heart', 'globe', 'clock', 'briefcase', 'star', 'music', 'palette', 'zap', 'atom', 'brain', 'camera', 'laptop', 'coffee', 'gamepad-2', 'feather', 'target', 'rocket'];
+        const colors = [
+            'bg-red-200 text-red-600 dark:bg-red-900/40 dark:text-red-400',
+            'bg-orange-200 text-orange-600 dark:bg-orange-900/40 dark:text-orange-400',
+            'bg-yellow-200 text-yellow-600 dark:bg-yellow-900/40 dark:text-yellow-400',
+            'bg-green-200 text-green-600 dark:bg-green-900/40 dark:text-green-400',
+            'bg-emerald-200 text-emerald-600 dark:bg-emerald-900/40 dark:text-emerald-400',
+            'bg-teal-200 text-teal-600 dark:bg-teal-900/40 dark:text-teal-400',
+            'bg-cyan-200 text-cyan-600 dark:bg-cyan-900/40 dark:text-cyan-400',
+            'bg-blue-200 text-blue-600 dark:bg-blue-900/40 dark:text-blue-400',
+            'bg-indigo-200 text-indigo-600 dark:bg-indigo-900/40 dark:text-indigo-400',
+            'bg-purple-200 text-purple-600 dark:bg-purple-900/40 dark:text-purple-400',
+            'bg-pink-200 text-pink-600 dark:bg-pink-900/40 dark:text-pink-400',
+            'bg-rose-200 text-rose-600 dark:bg-rose-900/40 dark:text-rose-400',
+            'bg-gray-200 text-gray-600 dark:bg-gray-800 dark:text-gray-400'
+        ];
+        const presetIntervals = [
+            { label: '1, 4, 14, 30 days', value: [1, 4, 14, 30] },
+            { label: '1, 7, 30, 90 days', value: [1, 7, 30, 90] },
+            { label: '1, 3, 7, 15, 30 days', value: [1, 3, 7, 15, 30] }
+        ];
+
+        // --- GLOBAL FUNCTIONS FOR INLINE HTML EXCECUTION ---
+        window.setState = (newState) => {
+            window.state = { ...window.state, ...newState };
+            window.render();
+        };
+
+        // --- AUTHENTICATION LOGIC ---
+        window.handleEmailAuth = async () => {
+            const email = document.getElementById('emailInput').value.trim();
+            const password = document.getElementById('passwordInput').value.trim();
+
+            if (!email || !password) {
+                window.setState({ authError: "Please enter your email and password" });
+                return;
+            }
+
+            window.setState({ authError: "" });
+
+            try {
+                if (window.state.authMode === 'signin') {
+                    await signInWithEmailAndPassword(auth, email, password);
+                } else {
+                    await createUserWithEmailAndPassword(auth, email, password);
+                }
+                // Redirection handled by onAuthStateChanged
+            } catch (error) {
+                if (window.state.authMode === 'signin') {
+                    window.setState({ authError: "Email or password is incorrect" });
+                } else {
+                    if (error.code === 'auth/email-already-in-use') {
+                        window.setState({ authError: "User already exists. Please sign in" });
+                    } else if (error.code === 'auth/weak-password') {
+                        window.setState({ authError: "Password should be at least 6 characters" });
+                    } else {
+                        window.setState({ authError: "Something went wrong. Please try again." });
+                    }
+                }
+            }
+        };
+
+        window.handleGoogleAuth = async () => {
+            const provider = new GoogleAuthProvider();
+            try {
+                await signInWithPopup(auth, provider);
+            } catch (error) {
+                window.setState({ authError: "Failed to sign in with Google" });
+            }
+        };
+
+        window.handleLogout = async () => {
+            if (confirm("Are you sure you want to log out?")) {
+                await signOut(auth);
+                window.setState({ view: 'auth', authMode: 'signin', authError: '' });
+            }
+        };
+
+        // Auth Observer & Cross-Device Sync Setup
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                window.state.user = user;
+                window.setState({ view: 'home', authError: '' });
+                setupRealtimeSync(user.uid);
+            } else {
+                window.state.user = null;
+                // Unsubscribe from real-time database listener on logout
+                if (unsubscribeSnapshot) {
+                    unsubscribeSnapshot();
+                    unsubscribeSnapshot = null;
+                }
+                if (window.state.view === 'loading') {
+                    window.setState({ view: 'welcome' });
+                } else if (window.state.view !== 'welcome' && window.state.view !== 'auth') {
+                    window.setState({ view: 'auth', authMode: 'signin' });
+                }
+            }
+        });
+
+        // --- APP LOGIC (CLOUD DB) ---
+        function setupRealtimeSync(uid) {
+            const docRef = doc(db, 'users', uid);
+            
+            // Listen for changes across devices continuously
+            unsubscribeSnapshot = onSnapshot(docRef, (docSnap) => {
+                if (docSnap.exists()) {
+                    const data = docSnap.data();
+                    window.state.revisions = data.revisions || [];
+                    window.state.categories = data.categories || [];
+                    window.state.theme = data.theme || 'light';
+                } else {
+                    // This is a new user - check if they have un-synced local data to migrate
+                    const saved = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY);
+                    if (saved) {
+                        const parsed = JSON.parse(saved);
+                        window.state.revisions = parsed.revisions || [];
+                        window.state.categories = parsed.categories || [];
+                        window.state.theme = parsed.theme || 'light';
+                    }
+                    saveData(); // Commit initialization to cloud
+                }
+                applyTheme();
+                window.render();
+            }, (error) => {
+                console.error("Firestore sync error:", error);
+            });
+        }
+
+        async function saveData() {
+            // Retain local storage backup
+            localStorage.setItem(STORAGE_KEY, JSON.stringify({
+                revisions: window.state.revisions,
+                categories: window.state.categories,
+                theme: window.state.theme
+            }));
+
+            // Sync to Firestore for persistence and cross-device usage
+            if (window.state.user) {
+                try {
+                    const docRef = doc(db, 'users', window.state.user.uid);
+                    await setDoc(docRef, {
+                        revisions: window.state.revisions,
+                        categories: window.state.categories,
+                        theme: window.state.theme,
+                        updatedAt: Date.now()
+                    });
+                } catch (error) {
+                    console.error("Error saving to Firestore:", error);
+                }
+            }
+        }
+
+        function applyTheme() {
+            if (window.state.theme === 'dark') document.documentElement.classList.add('dark');
+            else document.documentElement.classList.remove('dark');
+        }
+
+        function generateId() { return Math.random().toString(36).substr(2, 9); }
+        function stripTime(date) { const d = new Date(date); d.setHours(0,0,0,0); return d.getTime(); }
+        function getTodayStr() { return stripTime(new Date()); }
+
+        function formatDateFriendly(timestamp) {
+            const dateStr = stripTime(timestamp);
+            const today = getTodayStr();
+            const tomorrow = today + 86400000;
+            
+            if (dateStr === today) return 'Today';
+            if (dateStr === tomorrow) return 'Tomorrow';
+            if (dateStr < today) return 'Overdue';
+            return new Date(timestamp).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+        }
+
+        function getAllReviewDates(rev) {
+            if (rev.finished) return [];
+            let dates = [];
+            let currentNextDate = stripTime(rev.nextReviewDate);
+            dates.push({ date: currentNextDate, rev: rev });
+            
+            let tempDate = new Date(currentNextDate);
+            for (let i = rev.currentStep + 1; i < rev.intervals.length; i++) {
+                tempDate.setDate(tempDate.getDate() + rev.intervals[i]);
+                dates.push({ date: stripTime(tempDate.getTime()), rev: rev });
+            }
+            return dates;
+        }
+
+        window.markReviewed = (id) => {
+            const revIndex = window.state.revisions.findIndex(r => r.id === id);
+            if (revIndex === -1) return;
+            
+            const rev = window.state.revisions[revIndex];
+            if (rev.currentStep < rev.intervals.length) {
+                const daysToAdd = rev.intervals[rev.currentStep];
+                const nextDate = new Date();
+                nextDate.setDate(nextDate.getDate() + daysToAdd);
+                
+                rev.currentStep++;
+                rev.nextReviewDate = nextDate.getTime();
+            } else {
+                rev.finished = true;
+            }
+            saveData();
+            window.render();
+        };
+
+        window.deleteRevision = (id) => {
+            if(confirm("Are you sure you want to delete this revision?")) {
+                window.state.revisions = window.state.revisions.filter(r => r.id !== id);
+                saveData();
+                window.setState({ view: 'home' });
+            }
+        };
+
+        window.saveForm = () => {
+            const state = window.state;
+            if (!state.formTopic.trim()) return alert("Topic is required");
+
+            const newRev = {
+                id: state.editingId || generateId(),
+                topic: state.formTopic,
+                categoryId: state.formCategory,
+                intervals: state.formIntervals,
+                currentStep: 0,
+                nextReviewDate: Date.now(),
+                notes: state.formNotes,
+                icon: state.formIcon,
+                color: state.formColor,
+                finished: false,
+                createdAt: Date.now()
+            };
+
+            if (state.editingId) {
+                const existing = state.revisions.find(r => r.id === state.editingId);
+                newRev.currentStep = existing.currentStep;
+                newRev.nextReviewDate = existing.nextReviewDate;
+                newRev.finished = existing.finished;
+                state.revisions = state.revisions.map(r => r.id === state.editingId ? newRev : r);
+            } else {
+                state.revisions.push(newRev);
+            }
+
+            saveData();
+            window.setState({ 
+                view: 'home', editingId: null, formTopic: '', formNotes: '', formCategory: null,
+                formIntervals: [1, 3, 7, 15, 30]
+            });
+        };
+
+        // --- RENDERING CORE ---
+        window.render = () => {
+            const state = window.state;
+            const app = document.getElementById('app');
+            let content = '';
+
+            if (state.view === 'loading') content = renderLoading();
+            else if (state.view === 'welcome') content = renderWelcome();
+            else if (state.view === 'auth') content = renderAuth();
+            else if (state.view === 'home') content = renderHome();
+            else if (state.view === 'form') content = renderForm();
+            else if (state.view === 'calendar') content = renderCalendar();
+            else if (state.view === 'settings') content = renderSettings();
+
+            app.innerHTML = content;
+            lucide.createIcons();
+            
+            if (state.isCategoryModalOpen) {
+                setTimeout(() => {
+                    const input = document.getElementById('catInput');
+                    if(input) input.focus();
+                }, 100);
+            }
+        };
+
+        function renderLoading() {
+            return `
+                <div class="flex items-center justify-center h-full bg-gray-50 dark:bg-darkBg">
+                    <i data-lucide="loader-2" class="w-10 h-10 text-brand animate-spin"></i>
+                </div>
+            `;
+        }
+
+        function renderWelcome() {
+            return `
+                <div class="flex flex-col h-full bg-white dark:bg-darkBg p-6 relative">
+                    <div class="flex-1 flex flex-col items-center justify-center text-center">
+                        <div class="w-24 h-24 bg-brand/10 rounded-full flex items-center justify-center mb-8 text-brand shadow-sm">
+                            <i data-lucide="layers" class="w-12 h-12"></i>
+                        </div>
+                        <h1 class="text-4xl font-bold text-gray-900 dark:text-white mb-4 tracking-tight">Master Your<br/>Knowledge</h1>
+                        <p class="text-base text-gray-500 dark:text-gray-400 max-w-[280px]">The minimalist spaced repetition app that adapts to your learning pace.</p>
+                    </div>
+                    <div class="mt-auto pt-6 flex flex-col gap-3 pb-4">
+                        <button onclick="window.setState({view: 'auth', authMode: 'signup', authError: ''})" class="w-full bg-brand text-white font-bold text-lg py-4 rounded-2xl shadow-lg hover:bg-brand/90 transition-all active:scale-95">
+                            Get Started
+                        </button>
+                        <button onclick="window.setState({view: 'auth', authMode: 'signin', authError: ''})" class="w-full text-gray-600 dark:text-gray-400 font-medium py-3 hover:text-gray-900 dark:hover:text-white transition-colors">
+                            I already have an account
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderAuth() {
+            const state = window.state;
+            const isLogin = state.authMode === 'signin';
+            return `
+                <div class="flex flex-col h-full bg-white dark:bg-darkBg p-6">
+                    <button onclick="window.setState({view: 'welcome'})" class="mb-8 w-10 h-10 flex items-center justify-center rounded-full bg-gray-50 dark:bg-gray-800 text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 transition-colors">
+                        <i data-lucide="arrow-left" class="w-5 h-5"></i>
+                    </button>
+
+                    <div class="flex-1">
+                        <h2 class="text-3xl font-bold dark:text-white mb-2 tracking-tight">${isLogin ? 'Welcome back' : 'Create account'}</h2>
+                        <p class="text-gray-500 dark:text-gray-400 mb-8 text-sm">${isLogin ? 'Sign in to continue your progress' : 'Start tracking your revisions today'}</p>
+
+                        ${state.authError ? `<div class="bg-red-50 dark:bg-red-900/30 border border-red-100 dark:border-red-800 text-red-600 dark:text-red-400 p-4 rounded-2xl mb-6 text-sm flex items-center gap-2 font-medium"><i data-lucide="alert-circle" class="w-4 h-4"></i> ${state.authError}</div>` : ''}
+
+                        <div class="space-y-4">
+                            <div>
+                                <label class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1.5 ml-1">Email</label>
+                                <input type="email" id="emailInput" class="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl px-4 py-3.5 focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand dark:text-white transition-all" placeholder="you@example.com">
+                            </div>
+                            <div>
+                                <label class="block text-sm font-semibold text-gray-700 dark:text-gray-300 mb-1.5 ml-1">Password</label>
+                                <input type="password" id="passwordInput" class="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-2xl px-4 py-3.5 focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand dark:text-white transition-all" placeholder="••••••••">
+                            </div>
+                            <button onclick="window.handleEmailAuth()" class="w-full bg-brand text-white font-bold py-4 rounded-2xl shadow-md hover:bg-brand/90 active:scale-95 transition-all mt-6 text-lg">
+                                ${isLogin ? 'Sign In' : 'Sign Up'}
+                            </button>
+                        </div>
+
+                        <div class="relative flex items-center py-6">
+                            <div class="flex-grow border-t border-gray-200 dark:border-gray-700"></div>
+                            <span class="flex-shrink-0 mx-4 text-gray-400 text-sm font-medium">OR</span>
+                            <div class="flex-grow border-t border-gray-200 dark:border-gray-700"></div>
+                        </div>
+
+                        <button onclick="window.handleGoogleAuth()" class="w-full bg-white dark:bg-darkCard border-2 border-gray-100 dark:border-gray-800 text-gray-700 dark:text-white font-semibold py-3.5 rounded-2xl active:scale-95 hover:bg-gray-50 dark:hover:bg-gray-800 transition-all flex items-center justify-center gap-3">
+                            <svg class="w-5 h-5" viewBox="0 0 24 24"><path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/><path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/><path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/><path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/></svg>
+                            Continue with Google
+                        </button>
+                    </div>
+
+                    <p class="text-center text-sm text-gray-500 dark:text-gray-400 mt-6">
+                        ${isLogin ? "Don't have an account?" : "Already have an account?"}
+                        <button onclick="window.setState({authMode: '${isLogin ? 'signup' : 'signin'}', authError: ''})" class="text-brand font-medium">
+                            ${isLogin ? 'Sign up' : 'Sign in'}
+                        </button>
+                    </p>
+                </div>
+            `;
+        }
+
+        function renderHeader() {
+            const state = window.state;
+            const hasBorder = state.view !== 'home';
+            return `
+                <div class="px-5 pt-6 pb-4 flex justify-between items-center bg-white dark:bg-darkBg z-10 ${hasBorder ? 'border-b border-gray-100 dark:border-gray-800' : ''}">
+                    <div class="flex items-center gap-3">
+                        ${state.view === 'home' ? `
+                            <button class="bg-brand text-white p-1.5 rounded-full hover:bg-brand/90 transition-colors" onclick="window.setState({view: 'form', editingId: null})">
+                                <i data-lucide="plus" class="w-5 h-5"></i>
+                            </button>
+                        ` : ''}
+                        <h1 class="text-2xl font-bold text-brand tracking-tight">Tracker</h1>
+                    </div>
+                    <div class="flex items-center gap-5">
+                        <button class="${state.view === 'home' ? 'text-brand' : 'text-gray-400 hover:text-gray-600 dark:text-gray-500'} transition-colors" onclick="window.setState({view: 'home'})">
+                            <i data-lucide="files" class="w-6 h-6"></i>
+                        </button>
+                        <button class="${state.view === 'calendar' ? 'text-brand' : 'text-gray-400 hover:text-gray-600 dark:text-gray-500'} transition-colors" onclick="window.setState({view: 'calendar'})">
+                            <i data-lucide="calendar" class="w-6 h-6"></i>
+                        </button>
+                        <button class="${state.view === 'settings' ? 'text-brand' : 'text-gray-400 hover:text-gray-600 dark:text-gray-500'} transition-colors" onclick="window.setState({view: 'settings'})">
+                            <i data-lucide="settings" class="w-6 h-6"></i>
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderHome() {
+            const state = window.state;
+            const today = getTodayStr();
+            let filteredRevisions = state.revisions.filter(r => !r.finished);
+            
+            if (state.selectedCategory !== 'all') {
+                filteredRevisions = filteredRevisions.filter(r => r.categoryId === state.selectedCategory);
+            }
+            if (state.searchQuery) {
+                filteredRevisions = filteredRevisions.filter(r => r.topic.toLowerCase().includes(state.searchQuery.toLowerCase()));
+            }
+
+            const toRevise = filteredRevisions.filter(r => stripTime(r.nextReviewDate) <= today);
+            const upcoming = filteredRevisions.filter(r => stripTime(r.nextReviewDate) > today)
+                                              .sort((a,b) => a.nextReviewDate - b.nextReviewDate);
+
+            return `
+                ${renderHeader()}
+                <div class="flex-1 overflow-y-auto hide-scrollbar pb-6">
+                    <div class="px-5 py-2">
+                        <div class="relative">
+                            <i data-lucide="search" class="w-4 h-4 absolute left-3 top-3 text-gray-400"></i>
+                            <input type="text" placeholder="Search topics..." value="${state.searchQuery}"
+                                class="search-input w-full bg-gray-100 dark:bg-gray-800 rounded-xl py-2.5 pl-10 pr-4 text-sm focus:outline-none focus:ring-2 focus:ring-brand dark:text-white"
+                                oninput="window.state.searchQuery = this.value; window.render()">
+                        </div>
+                    </div>
+                    <div class="px-5 py-3 flex gap-2 overflow-x-auto hide-scrollbar">
+                        <button onclick="window.setState({selectedCategory: 'all'})"
+                            class="px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${state.selectedCategory === 'all' ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900' : 'border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300'}">
+                            All
+                        </button>
+                        ${state.categories.map(cat => `
+                            <button onclick="window.setState({selectedCategory: '${cat.id}'})"
+                                class="px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap transition-colors ${state.selectedCategory === cat.id ? 'bg-gray-800 dark:bg-gray-200 text-white dark:text-gray-900' : 'border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300'}">
+                                ${cat.name}
+                            </button>
+                        `).join('')}
+                        <button onclick="window.setState({isCategoryModalOpen: true})"
+                            class="px-4 py-1.5 rounded-full text-sm font-medium whitespace-nowrap border border-gray-300 dark:border-gray-700 text-gray-600 dark:text-gray-300 flex items-center gap-1">
+                            Create Category <i data-lucide="plus-circle" class="w-4 h-4"></i>
+                        </button>
+                    </div>
+
+                    ${state.revisions.length === 0 ? `
+                        <div class="flex flex-col items-center justify-center mt-20 px-5 text-center">
+                            <div class="w-12 h-12 rounded-full border-2 border-gray-800 dark:border-gray-400 flex items-center justify-center mb-4">
+                                <i data-lucide="plus" class="w-6 h-6 text-gray-800 dark:text-gray-400"></i>
+                            </div>
+                            <h3 class="text-gray-800 dark:text-gray-200 font-medium text-lg">No ongoing revisions</h3>
+                            <button onclick="window.setState({view: 'form'})" class="mt-4 bg-brand text-white font-medium py-2.5 px-6 rounded-xl shadow-md hover:bg-brand/90 transition-colors">
+                                Get started
+                            </button>
+                        </div>
+                    ` : `
+                        <div class="px-5 mt-4">
+                            <h2 class="text-lg font-bold flex items-center gap-2 dark:text-white">
+                                To revise <span class="bg-brand text-white text-xs px-2 py-0.5 rounded-full">${toRevise.length}</span>
+                            </h2>
+                            <p class="text-sm text-gray-500 mb-4">All your due revisions will appear here</p>
+                            ${toRevise.length === 0 ? `
+                                <div class="flex justify-center py-8">
+                                    <svg class="w-24 h-24 text-brand opacity-80" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                        <polyline class="check-anim" points="20 6 9 17 4 12"></polyline>
+                                        <polyline class="check-anim" points="20 10 9 21 4 16" style="animation-delay: 0.2s; opacity: 0.5"></polyline>
+                                    </svg>
+                                </div>
+                            ` : toRevise.map(rev => renderRevisionCard(rev, true)).join('')}
+                        </div>
+
+                        ${upcoming.length > 0 ? `
+                            <div class="px-5 mt-8">
+                                <h2 class="text-lg font-bold dark:text-white">Upcoming</h2>
+                                <p class="text-sm text-gray-500 mb-4">Your future revisions will appear here</p>
+                                ${upcoming.map(rev => renderRevisionCard(rev, false)).join('')}
+                            </div>
+                        ` : ''}
+                    `}
+                </div>
+                ${state.isCategoryModalOpen ? renderCategoryModal() : ''}
+            `;
+        }
+
+        function renderRevisionCard(rev, isDue) {
+            const dueText = formatDateFriendly(rev.nextReviewDate);
+            const isOverdue = dueText === 'Overdue';
+            
+            return `
+                <div class="bg-white dark:bg-darkCard border border-gray-100 dark:border-gray-800 rounded-2xl p-4 mb-3 shadow-sm flex items-center gap-4 relative overflow-hidden cursor-pointer"
+                     onclick="window.editRevision('${rev.id}')">
+                    <div class="w-12 h-12 rounded-xl flex items-center justify-center ${rev.color}">
+                        <i data-lucide="${rev.icon}" class="w-6 h-6"></i>
+                    </div>
+                    <div class="flex-1">
+                        <h3 class="font-semibold text-gray-900 dark:text-gray-100 text-lg">${rev.topic}</h3>
+                        <p class="text-sm ${isOverdue ? 'text-red-500 font-medium' : 'text-gray-500'}">${dueText}</p>
+                    </div>
+                    <div class="flex flex-col items-end gap-2">
+                        <span class="text-xs font-medium text-gray-500 bg-gray-100 dark:bg-gray-800 px-2 py-1 rounded-md">
+                            ${rev.currentStep}/${rev.intervals.length}
+                        </span>
+                        ${isDue ? `
+                            <button onclick="event.stopPropagation(); window.markReviewed('${rev.id}')" 
+                                class="bg-brand/10 text-brand p-2 rounded-full hover:bg-brand hover:text-white transition-colors">
+                                <i data-lucide="check" class="w-5 h-5"></i>
+                            </button>
+                        ` : ''}
+                    </div>
+                    <div class="absolute bottom-0 left-0 h-1 bg-gray-100 dark:bg-gray-800 w-full">
+                        <div class="h-full bg-brand rounded-r-full" style="width: ${(rev.currentStep / rev.intervals.length) * 100}%"></div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderForm() {
+            const state = window.state;
+            return `
+                <div class="flex flex-col h-full bg-gray-50 dark:bg-darkBg">
+                    <div class="px-5 py-4 flex items-center justify-between bg-white dark:bg-darkBg z-10 border-b border-gray-100 dark:border-gray-800 relative">
+                        <button onclick="window.setState({view: 'home'})" class="text-gray-800 dark:text-gray-200 z-10 p-1 -ml-1">
+                            <i data-lucide="x" class="w-6 h-6"></i>
+                        </button>
+                        <h2 class="text-xl font-bold dark:text-white absolute left-0 right-0 text-center pointer-events-none">${state.editingId ? 'Edit Revision' : 'New Revision'}</h2>
+                        <div class="flex items-center gap-2 z-10">
+                            ${state.editingId ? `
+                                <button onclick="window.deleteRevision('${state.editingId}')" class="text-red-500 bg-red-50 dark:bg-red-500/10 p-2 rounded-lg hover:bg-red-100 transition-colors">
+                                    <i data-lucide="trash-2" class="w-5 h-5"></i>
+                                </button>
+                            ` : ''}
+                            <button onclick="window.saveForm()" class="text-brand bg-brand/10 p-2 rounded-lg hover:bg-brand/20 transition-colors">
+                                <i data-lucide="save" class="w-5 h-5"></i>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                        <div>
+                            <label class="block text-sm text-gray-500 mb-1">Topic</label>
+                            <input type="text" id="topicInput" value="${state.formTopic}" placeholder="E.g. Chapter 1, Mitochondria" 
+                                class="w-full bg-white dark:bg-darkCard border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 focus:outline-none focus:border-brand dark:text-white"
+                                onchange="window.state.formTopic = this.value">
+                        </div>
+                        <div class="grid grid-cols-2 gap-4">
+                            <div onclick="window.setState({isIntervalModalOpen: true})" class="cursor-pointer">
+                                <label class="block text-sm text-gray-500 mb-1">Intervals</label>
+                                <div class="w-full bg-white dark:bg-darkCard border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 flex justify-between items-center">
+                                    <span class="text-gray-800 dark:text-gray-200 truncate pr-2 text-sm">${state.formIntervals.join(', ')}</span>
+                                    <i data-lucide="chevron-right" class="w-4 h-4 text-gray-400 flex-shrink-0"></i>
+                                </div>
+                            </div>
+                            <div>
+                                <label class="block text-sm text-gray-500 mb-1">Category</label>
+                                <select class="w-full bg-white dark:bg-darkCard border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 focus:outline-none focus:border-brand dark:text-white text-sm appearance-none"
+                                        onchange="window.state.formCategory = this.value">
+                                    <option value="">None</option>
+                                    ${state.categories.map(cat => `
+                                        <option value="${cat.id}" ${state.formCategory === cat.id ? 'selected' : ''}>${cat.name}</option>
+                                    `).join('')}
+                                </select>
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-500 mb-1">Notes</label>
+                            <textarea rows="3" placeholder="Write your notes"
+                                class="w-full bg-white dark:bg-darkCard border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 focus:outline-none focus:border-brand dark:text-white text-sm resize-none"
+                                onchange="window.state.formNotes = this.value">${state.formNotes}</textarea>
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-500 mb-2">Icon</label>
+                            <div class="grid grid-cols-6 gap-3">
+                                ${icons.map(icon => `
+                                    <button onclick="window.setState({formIcon: '${icon}'})"
+                                        class="aspect-square flex items-center justify-center rounded-xl bg-white dark:bg-darkCard border ${state.formIcon === icon ? 'border-brand text-brand ring-1 ring-brand' : 'border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'} transition-all">
+                                        <i data-lucide="${icon}" class="w-5 h-5"></i>
+                                    </button>
+                                `).join('')}
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-sm text-gray-500 mb-2">Color</label>
+                            <div class="flex gap-3 overflow-x-auto hide-scrollbar py-1">
+                                ${colors.map(colorClass => {
+                                    const bgClass = colorClass.split(' ')[0]; 
+                                    return `
+                                    <button onclick="window.setState({formColor: '${colorClass}'})"
+                                        class="w-10 h-10 rounded-full flex-shrink-0 ${bgClass} ${state.formColor === colorClass ? 'ring-2 ring-brand ring-offset-2 dark:ring-offset-darkBg' : ''} transition-all border border-black/5 dark:border-white/10">
+                                    </button>
+                                `}).join('')}
+                            </div>
+                        </div>
+                        <div class="h-6"></div>
+                    </div>
+                </div>
+                ${state.isIntervalModalOpen ? renderIntervalModal() : ''}
+            `;
+        }
+
+        function renderCalendar() {
+            const state = window.state;
+            const date = new Date(state.currentYear, state.currentMonth, 1);
+            const daysInMonth = new Date(state.currentYear, state.currentMonth + 1, 0).getDate();
+            const startDay = date.getDay();
+            const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+            
+            let daysHtml = '';
+            for (let i = 0; i < startDay; i++) daysHtml += `<div></div>`;
+            
+            const todayStr = getTodayStr();
+            const allReviewDates = [];
+            state.revisions.forEach(r => {
+                if (!r.finished) allReviewDates.push(...getAllReviewDates(r));
+            });
+            
+            for (let i = 1; i <= daysInMonth; i++) {
+                const dayDate = new Date(state.currentYear, state.currentMonth, i);
+                const timeStr = stripTime(dayDate);
+                const dayRevs = allReviewDates.filter(item => item.date === timeStr).map(item => item.rev);
+                const uniqueDayRevs = Array.from(new Set(dayRevs.map(r => r.id))).map(id => dayRevs.find(r => r.id === id));
+                const isSelected = state.selectedDate === timeStr;
+                const isToday = timeStr === todayStr;
+                
+                daysHtml += `
+                    <div class="aspect-square flex flex-col items-center justify-center relative cursor-pointer" 
+                         onclick="window.setState({selectedDate: ${timeStr}})">
+                        <div class="w-8 h-8 flex items-center justify-center rounded-full ${isSelected ? 'bg-brand text-white' : (isToday ? 'bg-gray-200 dark:bg-gray-800 dark:text-white font-bold' : 'text-gray-700 dark:text-gray-300')} text-sm transition-colors">
+                            ${i}
+                        </div>
+                        <div class="flex gap-0.5 mt-1 absolute bottom-1">
+                            ${uniqueDayRevs.slice(0,3).map(r => `<div class="w-1 h-1 rounded-full bg-brand"></div>`).join('')}
+                            ${uniqueDayRevs.length > 3 ? `<div class="w-1 h-1 rounded-full bg-gray-400"></div>` : ''}
+                        </div>
+                    </div>
+                `;
+            }
+
+            let selectedRevsHtml = '';
+            if (state.selectedDate) {
+                const revs = allReviewDates.filter(item => item.date === state.selectedDate).map(item => item.rev);
+                const uniqueRevs = Array.from(new Set(revs.map(r => r.id))).map(id => revs.find(r => r.id === id));
+                const dateTitle = formatDateFriendly(state.selectedDate);
+                
+                selectedRevsHtml = `
+                    <div class="mt-6 px-5 border-t border-gray-100 dark:border-gray-800 pt-4">
+                        <h3 class="font-bold mb-3 dark:text-white text-lg">${dateTitle === 'Today' || dateTitle === 'Tomorrow' ? dateTitle : new Date(state.selectedDate).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric'})}</h3>
+                        ${uniqueRevs.length === 0 ? `<p class="text-gray-500 text-sm text-center py-4">No reviews scheduled.</p>` : uniqueRevs.map(r => renderRevisionCard(r, state.selectedDate <= todayStr)).join('')}
+                    </div>
+                `;
+            }
+
+            return `
+                <div class="flex flex-col h-full bg-white dark:bg-darkBg">
+                    ${renderHeader()}
+                    <div class="flex-1 overflow-y-auto pb-6 hide-scrollbar pt-6">
+                        <div class="flex justify-between items-center px-5 mb-6">
+                            <button onclick="window.prevMonth()" class="p-2"><i data-lucide="chevron-left" class="w-5 h-5 dark:text-white"></i></button>
+                            <h2 class="text-lg font-bold dark:text-white">${monthNames[state.currentMonth]} ${state.currentYear}</h2>
+                            <button onclick="window.nextMonth()" class="p-2"><i data-lucide="chevron-right" class="w-5 h-5 dark:text-white"></i></button>
+                        </div>
+                        <div class="grid grid-cols-7 gap-1 px-5 mb-2">
+                            ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map(d => `<div class="text-center text-xs font-semibold text-gray-800 dark:text-gray-200">${d}</div>`).join('')}
+                        </div>
+                        <div class="grid grid-cols-7 gap-y-2 px-5">${daysHtml}</div>
+                        ${selectedRevsHtml}
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderSettings() {
+            const state = window.state;
+            const isDark = state.theme === 'dark';
+            return `
+                <div class="flex flex-col h-full bg-gray-50 dark:bg-darkBg">
+                    ${renderHeader()}
+                    <div class="flex-1 overflow-y-auto px-5 py-6 space-y-6">
+                        <h2 class="text-xl font-bold dark:text-white tracking-tight mb-2">Settings</h2>
+                        <div>
+                            <h4 class="text-sm font-medium text-gray-500 mb-2 pl-2">App</h4>
+                            <div class="bg-white dark:bg-darkCard border border-gray-100 dark:border-gray-800 rounded-2xl overflow-hidden divide-y divide-gray-100 dark:divide-gray-800">
+                                <div class="p-4 flex items-center justify-between cursor-pointer" onclick="window.toggleTheme()">
+                                    <div class="flex items-center gap-3">
+                                        <div class="w-8 h-8 bg-gray-800 text-white rounded-lg flex items-center justify-center">
+                                            <i data-lucide="${isDark ? 'moon' : 'sun'}" class="w-4 h-4"></i>
+                                        </div>
+                                        <span class="font-medium dark:text-white">Theme</span>
+                                    </div>
+                                    <div class="flex items-center gap-2">
+                                        <span class="text-sm text-gray-500">${isDark ? 'Dark' : 'Light'}</span>
+                                        <i data-lucide="chevron-right" class="w-5 h-5 text-gray-400"></i>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div>
+                            <h4 class="text-sm font-medium text-gray-500 mb-2 pl-2">Data</h4>
+                            <div class="bg-white dark:bg-darkCard border border-gray-100 dark:border-gray-800 rounded-2xl overflow-hidden divide-y divide-gray-100 dark:divide-gray-800">
+                                <button onclick="window.exportData()" class="w-full p-4 flex items-center justify-between">
+                                    <div class="flex items-center gap-3">
+                                        <div class="w-8 h-8 bg-blue-50 dark:bg-blue-900/20 text-blue-500 rounded-lg flex items-center justify-center">
+                                            <i data-lucide="download" class="w-4 h-4"></i>
+                                        </div>
+                                        <span class="font-medium dark:text-white">Export Data</span>
+                                    </div>
+                                </button>
+                                <button onclick="document.getElementById('importFile').click()" class="w-full p-4 flex items-center justify-between">
+                                    <div class="flex items-center gap-3">
+                                        <div class="w-8 h-8 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-500 rounded-lg flex items-center justify-center">
+                                            <i data-lucide="upload" class="w-4 h-4"></i>
+                                        </div>
+                                        <span class="font-medium dark:text-white">Import Data</span>
+                                    </div>
+                                </button>
+                                <input type="file" id="importFile" class="hidden" accept=".json" onchange="window.importData(event)">
+                            </div>
+                        </div>
+
+                        <div>
+                            <h4 class="text-sm font-medium text-gray-500 mb-2 pl-2">Account</h4>
+                            <div class="bg-white dark:bg-darkCard border border-gray-100 dark:border-gray-800 rounded-2xl overflow-hidden">
+                                <button onclick="window.handleLogout()" class="w-full p-4 flex items-center justify-between">
+                                    <div class="flex items-center gap-3">
+                                        <div class="w-8 h-8 bg-red-50 dark:bg-red-900/20 text-red-500 rounded-lg flex items-center justify-center">
+                                            <i data-lucide="log-out" class="w-4 h-4"></i>
+                                        </div>
+                                        <span class="font-medium text-red-500">Log out</span>
+                                    </div>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderCategoryModal() {
+            return `
+                <div class="absolute inset-0 bg-black/40 z-50 flex flex-col justify-end">
+                    <div class="absolute inset-0" onclick="window.setState({isCategoryModalOpen: false})"></div>
+                    <div class="bg-white dark:bg-darkCard w-full rounded-t-3xl p-6 relative modal-enter">
+                        <div class="w-12 h-1.5 bg-gray-300 dark:bg-gray-700 rounded-full mx-auto mb-6"></div>
+                        <h3 class="text-xl font-bold text-center mb-6 dark:text-white">Create category</h3>
+                        <label class="block text-sm text-gray-500 mb-2">Category name</label>
+                        <input type="text" id="catInput" placeholder="e.g. Science" class="w-full bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-3 focus:outline-none focus:border-brand dark:text-white mb-6">
+                        <button onclick="window.saveCategory()" class="w-full bg-brand text-white font-bold py-3.5 rounded-xl shadow-md active:scale-95 transition-transform">Save</button>
+                    </div>
+                </div>
+            `;
+        }
+
+        function renderIntervalModal() {
+            const state = window.state;
+            const isCustom = !presetIntervals.some(p => p.value.join() === state.formIntervals.join());
+            
+            return `
+                <div class="absolute inset-0 bg-black/40 z-50 flex flex-col justify-end">
+                    <div class="absolute inset-0" onclick="window.setState({isIntervalModalOpen: false})"></div>
+                    <div class="bg-white dark:bg-darkCard w-full rounded-t-3xl p-6 relative modal-enter h-[80vh] flex flex-col">
+                        <div class="flex items-center justify-between mb-6">
+                            <button onclick="window.setState({isIntervalModalOpen: false})"><i data-lucide="chevron-left" class="w-6 h-6 dark:text-white"></i></button>
+                            <h3 class="text-xl font-bold dark:text-white">Intervals</h3>
+                            <div class="w-6"></div>
+                        </div>
+                        <div class="flex-1 overflow-y-auto space-y-4">
+                            ${presetIntervals.map(preset => `
+                                <div class="border border-gray-200 dark:border-gray-700 rounded-xl p-4 flex items-center justify-between cursor-pointer"
+                                     onclick="window.setState({formIntervals: [${preset.value}], isIntervalModalOpen: false})">
+                                    <span class="dark:text-white">${preset.label}</span>
+                                    <div class="w-5 h-5 rounded-full border-2 ${state.formIntervals.join() === preset.value.join() ? 'border-brand bg-brand ring-4 ring-white dark:ring-darkCard ring-inset' : 'border-gray-300 dark:border-gray-600'}"></div>
+                                </div>
+                            `).join('')}
+                            <div class="border border-gray-200 dark:border-gray-700 rounded-xl p-4 flex items-center justify-between cursor-pointer" onclick="window.openCustomIntervals()">
+                                <span class="dark:text-white">Create custom intervals</span>
+                                <i data-lucide="plus-circle" class="w-5 h-5 text-gray-400"></i>
+                            </div>
+                            ${isCustom ? `
+                                <div class="mt-4 p-4 bg-brand/10 rounded-xl border border-brand/20">
+                                    <p class="text-xs text-brand uppercase font-bold mb-1">Current Custom</p>
+                                    <p class="dark:text-white font-medium">${state.formIntervals.join(', ')} days</p>
+                                </div>
+                            ` : ''}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        window.exportData = () => {
+            const data = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_KEY);
+            if (!data) return alert("No data to export!");
+            const blob = new Blob([data], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `tracker_backup_${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+        };
+
+        window.importData = (event) => {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    window.state.revisions = parsed.revisions || [];
+                    window.state.categories = parsed.categories || [];
+                    window.state.theme = parsed.theme || 'light';
+                    saveData();
+                    window.render();
+                    alert("Data imported successfully!");
+                } catch (err) {
+                    alert("Invalid file format.");
+                }
+            };
+            reader.readAsText(file);
+        };
+
+        window.saveCategory = () => {
+            const input = document.getElementById('catInput');
+            const name = input.value.trim();
+            if (name) {
+                window.state.categories.push({ id: generateId(), name });
+                saveData();
+                window.setState({ isCategoryModalOpen: false, selectedCategory: window.state.categories[window.state.categories.length-1].id });
+            }
+        };
+
+        window.openCustomIntervals = () => {
+            const current = window.state.formIntervals.join(', ');
+            const res = prompt("Enter custom intervals in days, separated by commas (e.g. 1, 2, 5, 10):", current);
+            if (res) {
+                const parsed = res.split(',').map(s => parseInt(s.trim())).filter(n => !isNaN(n) && n > 0);
+                if (parsed.length > 0) window.setState({ formIntervals: parsed, isIntervalModalOpen: false });
+                else alert("Invalid intervals format");
+            }
+        };
+
+        window.editRevision = (id) => {
+            const rev = window.state.revisions.find(r => r.id === id);
+            if (rev) {
+                window.setState({
+                    view: 'form', editingId: rev.id, formTopic: rev.topic, formIntervals: rev.intervals,
+                    formCategory: rev.categoryId, formNotes: rev.notes, formIcon: rev.icon, formColor: rev.color
+                });
+            }
+        };
+
+        window.toggleTheme = () => {
+            window.state.theme = window.state.theme === 'light' ? 'dark' : 'light';
+            saveData(); // Will sync to cloud seamlessly
+        };
+
+        window.prevMonth = () => {
+            let m = window.state.currentMonth - 1;
+            let y = window.state.currentYear;
+            if (m < 0) { m = 11; y--; }
+            window.setState({ currentMonth: m, currentYear: y });
+        };
+
+        window.nextMonth = () => {
+            let m = window.state.currentMonth + 1;
+            let y = window.state.currentYear;
+            if (m > 11) { m = 0; y++; }
+            window.setState({ currentMonth: m, currentYear: y });
+        };
+    </script>
+    
+    <!-- PWA Service Worker -->
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('./sw.js').catch((error) => {
+                    console.log('ServiceWorker registration failed: ', error);
+                });
+            });
+        }
+    </script>
+</body>
+</html>
