@@ -1,0 +1,17 @@
+{
+  "name": "Tracker - Spaced Repetition",
+  "short_name": "Tracker",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#121212",
+  "theme_color": "#1ea1f2",
+  "description": "A minimalist spaced repetition application.",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
